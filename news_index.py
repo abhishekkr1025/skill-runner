@@ -51,7 +51,10 @@ def _published(entry):
 def ingest_feed(db, source, parsed):
     """Store new entries of one parsed feed. Returns how many were new."""
     added = 0
+    oldest = (datetime.now(timezone.utc) - timedelta(days=KEEP_DAYS)).strftime(ISO)
     for entry in parsed.entries:
+        if _published(entry) < oldest:
+            continue
         url = entry.get("link", "").strip()
         title = _clean(entry.get("title", ""))
         if not url or not title:

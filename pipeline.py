@@ -36,9 +36,11 @@ def load_skill(skill_name):
     return re.sub(r"^---.*?---\s*", "", text, count=1, flags=re.S)
 
 
-def plan_queries(story, model):
+def plan_queries(story, model, today):
     system = "You help a news researcher. Reply with JSON only."
-    user = (f"Story: {story}\n\n"
+    user = (f"Today's date: {today.isoformat()}\n"
+            f"Story: {story}\n\n"
+            "Do not put a year in a query unless the story itself names one. "
             f"Return JSON like {{\"queries\": [...]}} with {QUERIES_PER_STORY} short web search "
             "queries (3 to 8 words each) likely to find authoritative, recent reporting on this story.")
     try:
@@ -126,6 +128,7 @@ def slugify(text):
 def output_filename(markdown, headline, mode, today):
     match = re.search(r"^slug:\s*(\S+)", markdown, re.M)
     slug = slugify(match.group(1)) if match else slugify(headline)
+    slug = re.sub(r"^\d{4}-\d{2}-\d{2}-?", "", slug)  # the model sometimes adds the date itself
     if mode == "ncr":
         city = re.search(r"^category:\s*ncr-([a-z]+)", markdown, re.M)
         return f"{today.isoformat()}-ncr-{city.group(1) if city else 'delhi'}-{slug}.md"
@@ -139,7 +142,7 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
     skill_text = load_skill(skill_name)
 
     print(f"[{item['index']}] {item['headline']}")
-    queries = plan_queries(item["text"], model)
+    queries = plan_queries(item["text"], model, today)
     print(f"  queries: {queries}")
     sources = gather_sources(queries)
     print(f"  sources: {len(sources)}")

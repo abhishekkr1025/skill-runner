@@ -14,7 +14,7 @@ def _search_gnews(query):
     # NOTE: Google News RSS links are redirect URLs and often do not resolve to
     # the publisher page with a plain GET. If Hallabol's existing news pipeline
     # already resolves them, reuse that code here.
-    url = ("https://news.google.com/rss/search?q=" + urllib.parse.quote(query)
+    url = ("https://news.google.com/rss/search?q=" + urllib.parse.quote(query + " when:7d")
            + "&hl=en-IN&gl=IN&ceid=IN:en")
     response = requests.get(url, headers=HEADERS, timeout=30)
     response.raise_for_status()

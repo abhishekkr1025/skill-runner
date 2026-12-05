@@ -1,18 +1,70 @@
 [
-    {"source": "The Hindu - National", "url": "https://www.thehindu.com/news/national/feeder/default.rss"},
-    {"source": "Indian Express - India", "url": "https://indianexpress.com/section/india/feed/"},
-    {"source": "NDTV - India", "url": "https://feeds.feedburner.com/ndtvnews-india-news"},
-    {"source": "NDTV - Top Stories", "url": "https://feeds.feedburner.com/ndtvnews-top-stories"},
-    {"source": "Times of India - India", "url": "https://timesofindia.indiatimes.com/rssfeeds/-2128936835.cms"},
-    {"source": "Times of India - Delhi", "url": "https://timesofindia.indiatimes.com/rssfeeds/-2128839596.cms"},
-    {"source": "Hindustan Times - India", "url": "https://www.hindustantimes.com/feeds/rss/india-news/rssfeed.xml"},
-    {"source": "Hindustan Times - Delhi", "url": "https://www.hindustantimes.com/feeds/rss/cities/delhi-news/rssfeed.xml"},
-    {"source": "Hindustan Times - Noida", "url": "https://www.hindustantimes.com/feeds/rss/cities/noida-news/rssfeed.xml"},
-    {"source": "Hindustan Times - Gurugram", "url": "https://www.hindustantimes.com/feeds/rss/cities/gurugram-news/rssfeed.xml"},
-    {"source": "ThePrint", "url": "https://theprint.in/feed/"},
-    {"source": "Economic Times - Top Stories", "url": "https://economictimes.indiatimes.com/rssfeedstopstories.cms"},
-    {"source": "Business Standard - Top Stories", "url": "https://www.business-standard.com/rss/home_page_top_stories.rss"},
-    {"source": "ESPNcricinfo", "url": "https://www.espncricinfo.com/rss/content/story/feeds/0.xml"},
-    {"source": "BBC - India", "url": "https://feeds.bbci.co.uk/news/world/asia/india/rss.xml"},
-    {"source": "Al Jazeera", "url": "https://www.aljazeera.com/xml/rss/all.xml"}
+    {
+        "source": "The Hindu - National",
+        "url": "https://www.thehindu.com/news/national/feeder/default.rss"
+    },
+    {
+        "source": "NDTV - India",
+        "url": "https://feeds.feedburner.com/ndtvnews-india-news"
+    },
+    {
+        "source": "NDTV - Top Stories",
+        "url": "https://feeds.feedburner.com/ndtvnews-top-stories"
+    },
+    {
+        "source": "Times of India - India",
+        "url": "https://timesofindia.indiatimes.com/rssfeeds/-2128936835.cms"
+    },
+    {
+        "source": "Times of India - Delhi",
+        "url": "https://timesofindia.indiatimes.com/rssfeeds/-2128839596.cms"
+    },
+    {
+        "source": "Hindustan Times - India",
+        "url": "https://www.hindustantimes.com/feeds/rss/india-news/rssfeed.xml"
+    },
+    {
+        "source": "Hindustan Times - Delhi",
+        "url": "https://www.hindustantimes.com/feeds/rss/cities/delhi-news/rssfeed.xml"
+    },
+    {
+        "source": "Hindustan Times - Noida",
+        "url": "https://www.hindustantimes.com/feeds/rss/cities/noida-news/rssfeed.xml"
+    },
+    {
+        "source": "Hindustan Times - Gurugram",
+        "url": "https://www.hindustantimes.com/feeds/rss/cities/gurugram-news/rssfeed.xml"
+    },
+    {
+        "source": "Economic Times - Top Stories",
+        "url": "https://economictimes.indiatimes.com/rssfeedstopstories.cms"
+    },
+    {
+        "source": "Business Standard - Top Stories",
+        "url": "https://www.business-standard.com/rss/home_page_top_stories.rss"
+    },
+    {
+        "source": "ESPNcricinfo",
+        "url": "https://www.espncricinfo.com/rss/content/story/feeds/0.xml"
+    },
+    {
+        "source": "BBC - India",
+        "url": "https://feeds.bbci.co.uk/news/world/asia/india/rss.xml"
+    },
+    {
+        "source": "Al Jazeera",
+        "url": "https://www.aljazeera.com/xml/rss/all.xml"
+    },
+    {
+        "source": "Livemint - News",
+        "url": "https://www.livemint.com/rss/news"
+    },
+    {
+        "source": "News18 - India",
+        "url": "https://www.news18.com/commonfeeds/v1/eng/rss/india.xml"
+    },
+    {
+        "source": "PIB - Press Releases",
+        "url": "https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3"
+    }
 ]
