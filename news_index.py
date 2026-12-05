@@ -144,7 +144,7 @@ def search(query, db=None, days=SEARCH_DAYS, limit=RESULTS_PER_QUERY):
         haystack = f"{title} {summary}".lower()
         hits = sum(1 for t in tokens if t in haystack)
         if hits >= need:
-            scored.append((-hits, score, {"title": title, "url": url,
+            scored.append((-hits, score, {"title": title, "url": url, "published": published,
                                           "snippet": f"{summary} ({source}, {published[:10]})"}))
     scored.sort(key=lambda row: (row[0], row[1]))
     return [row[2] for row in scored[:limit]]

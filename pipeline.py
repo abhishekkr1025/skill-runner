@@ -24,8 +24,15 @@ PIPELINE RULES (these override anything above about searching, tools or files):
   Every name, designation, number, date, place and quote must come from it.
 - If the FACTS are thin, write a shorter, plainer article. Never pad or guess.
 - Never write a quote unless the exact words appear in FACTS.
+- Match tense to FACTS. If FACTS say something is scheduled or will happen, do not write that it
+  happened. Never give a person an action that FACTS attribute to someone else, and never merge
+  events from different days into one.
+- A section with no supporting facts gets one short plain sentence built only from FACTS (for
+  example a scheduled end date). Never write generic closing lines about commitment, importance,
+  the way forward or "the focus remains".
 - Output only the finished markdown file: the YAML metadata block first, then the article.
-  No commentary before or after, no code fences.
+  The last line of the file is the last line of the article. Never add notes about the article,
+  SEO, the rules or the facts. No commentary before or after, no code fences.
 """
 
 
@@ -70,14 +77,17 @@ def gather_sources(queries):
                 text = result.get("snippet", "")
             if len(text) < 100:
                 continue
-            sources.append({"title": result["title"], "url": result["url"], "text": text})
+            sources.append({"title": result["title"], "url": result["url"], "text": text,
+                            "published": result.get("published", "")[:10]})
     return sources
 
 
 def extract_facts(story, source, model):
     system = ("You extract facts for a news desk. Use ONLY the SOURCE text. Add nothing from memory. "
               "Output one fact per line, each starting with '- '. Include full names with designations, "
-              "figures, dates, places and outcomes. Rephrase in your own words, do not copy sentences. "
+              "figures, dates, places and outcomes. Keep every date and the exact tense of the source: "
+              "'will attend' is not 'attended'. Say who did what, and on which day, in the same line. "
+              "Never merge facts from different days. Rephrase in your own words, do not copy sentences. "
               "If the source is not about this story, output exactly NONE.")
     user = f"STORY: {story}\n\nSOURCE:\n{source['text']}"
     facts = llm.chat(system, user, model=model, temperature=0.1).strip()
@@ -121,6 +131,47 @@ def verify_article(markdown, facts_block, model):
     return markdown, removed
 
 
+def strip_trailing_notes(markdown):
+    """Remove self-commentary the model sometimes appends after the article."""
+    head, sep, tail = markdown.rpartition("\n---\n")
+    if sep and "\n# " in head and not re.search(r"^#", tail, re.M) and len(tail.split()) < 80:
+        markdown = head.rstrip() + "\n"
+    markdown = re.sub(r"\n+(?:This article|Note:|\*Note)[^\n]*(?:\n[^\n]+)*\s*$", "\n", markdown)
+    return markdown
+
+
+def remove_unsupported_literals(markdown, support_text):
+    """Delete sentences whose quoted phrases or numbers appear nowhere in the facts or listing."""
+    front = re.match(r"^---\n.*?\n---\n", markdown, re.S)
+    front = front.group(0) if front else ""
+    support = re.sub(r"\s+", " ", support_text.lower())
+    removed = []
+
+    def supported(sentence):
+        low = sentence.lower()
+        for quote in re.findall(r'["\u201c]([^"\u201d]{4,})["\u201d]', low):
+            if re.sub(r"\s+", " ", quote).strip(" .,") not in support:
+                return False
+        for number in re.findall(r"\d+(?:[.,]\d+)*", low):
+            number = number.rstrip(".,")
+            if len(number) >= 2 and number not in support:
+                return False
+        return True
+
+    kept_lines = []
+    for line in markdown[len(front):].split("\n"):
+        if not line.strip() or line.lstrip().startswith(("#", "<!--")):
+            kept_lines.append(line)
+            continue
+        prefix = re.match(r"^\s*(?:[-*]\s+)?", line).group(0)
+        sentences = re.split(r"(?<=[.!?])\s+", line[len(prefix):])
+        good = [x for x in sentences if supported(x)]
+        removed += [x for x in sentences if x not in good]
+        if good:
+            kept_lines.append(prefix + " ".join(good))
+    return front + "\n".join(kept_lines), removed
+
+
 def slugify(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:80]
 
@@ -151,13 +202,17 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
     for number, source in enumerate(sources, start=1):
         facts = extract_facts(item["text"], source, model)
         if facts:
-            fact_blocks.append(f"[S{number}] {source['title']}\n{facts}")
+            when = f" (published {source['published']})" if source.get("published") else ""
+            fact_blocks.append(f"[S{number}] {source['title']}{when}\n{facts}")
     facts_block = "\n\n".join(fact_blocks)
     if not facts_block:
         return {"status": "failed", "error": "No usable sources found", "queries": queries}
 
     markdown = draft_article(skill_text, item, facts_block, mode, today, model)
+    markdown = strip_trailing_notes(markdown)
     markdown, removed = verify_article(markdown, facts_block, model)
+    markdown, literal_removed = remove_unsupported_literals(markdown, facts_block + "\n" + item["text"])
+    removed += literal_removed
     print(f"  verifier removed {len(removed)} sentence(s)")
 
     filename = output_filename(markdown, item["headline"], mode, today)
