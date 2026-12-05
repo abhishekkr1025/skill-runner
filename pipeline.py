@@ -1,0 +1,170 @@
+import re
+from datetime import date
+from pathlib import Path
+
+import llm
+import tools
+from config import (MAX_SOURCES, OUTPUT_DIR, QUERIES_PER_STORY, SKILLS_DIR)
+
+STORY_TYPE_NOTE = {
+    "day_ahead": "DAY AHEAD item: the event has not happened yet. Write a preview "
+                 "(context, stakes, who is involved, what is expected).",
+    "follow_up": "FOLLOW UP item: the event has already happened. Write a completed-event "
+                 "report (what happened, in what order, outcome first).",
+}
+
+# The skill was written for an agent with live search and file tools.
+# In this pipeline the code does the research, so the model must ignore those parts.
+PIPELINE_OVERRIDE = """
+
+---
+PIPELINE RULES (these override anything above about searching, tools or files):
+- Research is already done. Do not search and do not call tools.
+- The FACTS block in the user message is the ONLY allowed source of facts.
+  Every name, designation, number, date, place and quote must come from it.
+- If the FACTS are thin, write a shorter, plainer article. Never pad or guess.
+- Never write a quote unless the exact words appear in FACTS.
+- Output only the finished markdown file: the YAML metadata block first, then the article.
+  No commentary before or after, no code fences.
+"""
+
+
+def load_skill(skill_name):
+    path = SKILLS_DIR / skill_name / "SKILL.md"
+    text = path.read_text(encoding="utf-8")
+    # Drop the YAML frontmatter, the model only needs the instructions
+    return re.sub(r"^---.*?---\s*", "", text, count=1, flags=re.S)
+
+
+def plan_queries(story, model):
+    system = "You help a news researcher. Reply with JSON only."
+    user = (f"Story: {story}\n\n"
+            f"Return JSON like {{\"queries\": [...]}} with {QUERIES_PER_STORY} short web search "
+            "queries (3 to 8 words each) likely to find authoritative, recent reporting on this story.")
+    try:
+        queries = llm.chat_json(system, user, model=model).get("queries", [])
+        queries = [q for q in queries if isinstance(q, str) and q.strip()]
+    except Exception:
+        queries = []
+    return queries[:QUERIES_PER_STORY] or [story[:100]]
+
+
+def gather_sources(queries):
+    seen = set()
+    sources = []
+    for query in queries:
+        try:
+            results = tools.web_search(query)
+        except Exception as exc:
+            print(f"  search failed for '{query}': {exc}")
+            continue
+        for result in results:
+            if result["url"] in seen or len(sources) >= MAX_SOURCES:
+                continue
+            seen.add(result["url"])
+            text = tools.web_fetch(result["url"])
+            if len(text) < 300:
+                # Fall back to the search snippet when the page cannot be read
+                text = result.get("snippet", "")
+            if len(text) < 100:
+                continue
+            sources.append({"title": result["title"], "url": result["url"], "text": text})
+    return sources
+
+
+def extract_facts(story, source, model):
+    system = ("You extract facts for a news desk. Use ONLY the SOURCE text. Add nothing from memory. "
+              "Output one fact per line, each starting with '- '. Include full names with designations, "
+              "figures, dates, places and outcomes. Rephrase in your own words, do not copy sentences. "
+              "If the source is not about this story, output exactly NONE.")
+    user = f"STORY: {story}\n\nSOURCE:\n{source['text']}"
+    facts = llm.chat(system, user, model=model, temperature=0.1).strip()
+    return "" if facts.upper().startswith("NONE") else facts
+
+
+def draft_article(skill_text, item, facts_block, mode, today, model):
+    system = skill_text + PIPELINE_OVERRIDE
+    mode_note = ("Hyperlocal/NCR mode applies." if mode == "ncr"
+                 else "Standard national mode applies.")
+    user = (f"Today's date: {today.isoformat()}\n"
+            f"{STORY_TYPE_NOTE[item['story_type']]}\n{mode_note}\n\n"
+            f"LISTING BULLET:\n{item['text']}\n\n"
+            f"FACTS:\n{facts_block}\n\n"
+            "Write the article now.")
+    markdown = llm.chat(system, user, model=model, temperature=0.3)
+    markdown = re.sub(r"^```(?:markdown|md)?\s*|\s*```$", "", markdown.strip())
+    return markdown
+
+
+def verify_article(markdown, facts_block, model):
+    """Ask the model for unsupported sentences, then strip them out in code."""
+    system = "You are a strict fact-checker. Reply with JSON only."
+    user = (f"FACTS:\n{facts_block}\n\nARTICLE:\n{markdown}\n\n"
+            "List every sentence in the article that contains a name, number, date, place, quote "
+            "or claim NOT supported by FACTS. Copy each sentence exactly as written. "
+            "Return JSON like {\"unsupported\": [\"sentence\", ...]}. "
+            "Return an empty list if everything is supported.")
+    try:
+        flagged = llm.chat_json(system, user, model=model).get("unsupported", [])
+    except Exception:
+        return markdown, []
+    removed = []
+    for sentence in flagged:
+        sentence = sentence.strip() if isinstance(sentence, str) else ""
+        if sentence and sentence in markdown:
+            markdown = markdown.replace(sentence, "")
+            removed.append(sentence)
+    markdown = re.sub(r"^\s*[-*]\s*$", "", markdown, flags=re.M)
+    markdown = re.sub(r"\n{3,}", "\n\n", markdown)
+    return markdown, removed
+
+
+def slugify(text):
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:80]
+
+
+def output_filename(markdown, headline, mode, today):
+    match = re.search(r"^slug:\s*(\S+)", markdown, re.M)
+    slug = slugify(match.group(1)) if match else slugify(headline)
+    if mode == "ncr":
+        city = re.search(r"^category:\s*ncr-([a-z]+)", markdown, re.M)
+        return f"{today.isoformat()}-ncr-{city.group(1) if city else 'delhi'}-{slug}.md"
+    return f"{today.isoformat()}-{slug}.md"
+
+
+def run_item(item, skill_name, model, mode="national", out_dir=None, today=None):
+    today = today or date.today()
+    out_dir = Path(out_dir or OUTPUT_DIR)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    skill_text = load_skill(skill_name)
+
+    print(f"[{item['index']}] {item['headline']}")
+    queries = plan_queries(item["text"], model)
+    print(f"  queries: {queries}")
+    sources = gather_sources(queries)
+    print(f"  sources: {len(sources)}")
+
+    fact_blocks = []
+    for number, source in enumerate(sources, start=1):
+        facts = extract_facts(item["text"], source, model)
+        if facts:
+            fact_blocks.append(f"[S{number}] {source['title']}\n{facts}")
+    facts_block = "\n\n".join(fact_blocks)
+    if not facts_block:
+        return {"status": "failed", "error": "No usable sources found", "queries": queries}
+
+    markdown = draft_article(skill_text, item, facts_block, mode, today, model)
+    markdown, removed = verify_article(markdown, facts_block, model)
+    print(f"  verifier removed {len(removed)} sentence(s)")
+
+    filename = output_filename(markdown, item["headline"], mode, today)
+    (out_dir / filename).write_text(markdown, encoding="utf-8")
+    debug = out_dir / "debug"
+    debug.mkdir(exist_ok=True)
+    (debug / f"{filename}.facts.txt").write_text(
+        f"QUERIES: {queries}\n\nSOURCES:\n" +
+        "\n".join(f"- {s['url']}" for s in sources) +
+        f"\n\nFACTS:\n{facts_block}\n\nREMOVED BY VERIFIER:\n" + "\n".join(removed),
+        encoding="utf-8")
+    return {"status": "done", "file": filename, "sources": len(sources),
+            "removed": len(removed), "words": len(markdown.split())}
