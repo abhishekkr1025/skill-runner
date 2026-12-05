@@ -27,6 +27,11 @@ PIPELINE RULES (these override anything above about searching, tools or files):
 - Match tense to FACTS. If FACTS say something is scheduled or will happen, do not write that it
   happened. Never give a person an action that FACTS attribute to someone else, and never merge
   events from different days into one.
+- Today's date is in the user message. Anything dated after today has NOT happened yet: use
+  "will" for it and never write that it was delivered, attended or concluded. If an event is
+  still under way, say it is under way.
+- Leave out any section (for example Reactions or Background) for which FACTS contain no real
+  material. Reactions need named people saying something in FACTS.
 - A section with no supporting facts gets one short plain sentence built only from FACTS (for
   example a scheduled end date). Never write generic closing lines about commitment, importance,
   the way forward or "the focus remains".
@@ -34,6 +39,37 @@ PIPELINE RULES (these override anything above about searching, tools or files):
   The last line of the file is the last line of the article. Never add notes about the article,
   SEO, the rules or the facts. No commentary before or after, no code fences.
 """
+
+# Filler phrases small models add when they have nothing to say. Sentences with these are deleted.
+FLUFF = re.compile("|".join([
+    r"widespread attention", r"seen as (?:a )?(?:crucial|significant|important|key)",
+    r"significant gathering", r"roadmap", r"underscores?", r"commitment to",
+    r"pav(?:e|es|ing) the way", r"(?:crucial|important|key|vital) steps?", r"focus (?:will|remains)",
+    r"seamless", r"overall security", r"platform for discussing", r"testament to",
+]), re.I)
+
+MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august",
+          "september", "october", "november", "december"]
+DATE_RE = re.compile(r"\b(%s)\s+(\d{1,2})\b|\b(\d{1,2})\s+(%s)\b" % ("|".join(MONTHS), "|".join(MONTHS)),
+                     re.I)
+PAST_WORDS = re.compile(r"\b(?:concluded|ended|delivered|addressed|attended|inaugurated|completed|"
+                        r"wrapped up|visited|commenced)\b", re.I)
+
+
+def describes_future_as_past(sentence, today):
+    """True if a sentence puts a date after today next to a past-tense event verb."""
+    if not PAST_WORDS.search(sentence):
+        return False
+    for m in DATE_RE.finditer(sentence):
+        month = (m.group(1) or m.group(4)).lower()
+        day = int(m.group(2) or m.group(3))
+        try:
+            when = date(today.year, MONTHS.index(month) + 1, day)
+        except ValueError:
+            continue
+        if when > today:
+            return True
+    return False
 
 
 def load_skill(skill_name):
@@ -127,6 +163,7 @@ def verify_article(markdown, facts_block, model):
             markdown = markdown.replace(sentence, "")
             removed.append(sentence)
     markdown = re.sub(r"^\s*[-*]\s*$", "", markdown, flags=re.M)
+    markdown = re.sub(r"^[ \t]+", "", markdown, flags=re.M)
     markdown = re.sub(r"\n{3,}", "\n\n", markdown)
     return markdown, removed
 
@@ -140,8 +177,8 @@ def strip_trailing_notes(markdown):
     return markdown
 
 
-def remove_unsupported_literals(markdown, support_text):
-    """Delete sentences whose quoted phrases or numbers appear nowhere in the facts or listing."""
+def remove_unsupported_literals(markdown, support_text, today):
+    """Delete sentences with unsupported quotes or numbers, filler phrases, or future events told as past."""
     front = re.match(r"^---\n.*?\n---\n", markdown, re.S)
     front = front.group(0) if front else ""
     support = re.sub(r"\s+", " ", support_text.lower())
@@ -149,6 +186,8 @@ def remove_unsupported_literals(markdown, support_text):
 
     def supported(sentence):
         low = sentence.lower()
+        if FLUFF.search(low) or describes_future_as_past(sentence, today):
+            return False
         for quote in re.findall(r'["\u201c]([^"\u201d]{4,})["\u201d]', low):
             if re.sub(r"\s+", " ", quote).strip(" .,") not in support:
                 return False
@@ -170,6 +209,23 @@ def remove_unsupported_literals(markdown, support_text):
         if good:
             kept_lines.append(prefix + " ".join(good))
     return front + "\n".join(kept_lines), removed
+
+
+def drop_empty_sections(markdown):
+    """Remove '## Heading' lines whose section has no text left after cleaning."""
+    lines = markdown.split("\n")
+    out = []
+    for i, line in enumerate(lines):
+        if line.startswith("## "):
+            body = []
+            for nxt in lines[i + 1:]:
+                if nxt.startswith("#"):
+                    break
+                body.append(nxt)
+            if not [b for b in body if b.strip() and not b.strip().startswith("<!--")]:
+                continue
+        out.append(line)
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
 
 def slugify(text):
@@ -211,8 +267,10 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
     markdown = draft_article(skill_text, item, facts_block, mode, today, model)
     markdown = strip_trailing_notes(markdown)
     markdown, removed = verify_article(markdown, facts_block, model)
-    markdown, literal_removed = remove_unsupported_literals(markdown, facts_block + "\n" + item["text"])
+    markdown, literal_removed = remove_unsupported_literals(
+        markdown, facts_block + "\n" + item["text"], today)
     removed += literal_removed
+    markdown = drop_empty_sections(markdown)
     print(f"  verifier removed {len(removed)} sentence(s)")
 
     filename = output_filename(markdown, item["headline"], mode, today)
