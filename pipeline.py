@@ -30,6 +30,8 @@ PIPELINE RULES (these override anything above about searching, tools or files):
 - Today's date is in the user message. Anything dated after today has NOT happened yet: use
   "will" for it and never write that it was delivered, attended or concluded. If an event is
   still under way, say it is under way.
+- Sources are listed with publish times. If they disagree about the status of an event, trust the
+  most recently published one.
 - Leave out any section (for example Reactions or Background) for which FACTS contain no real
   material. Reactions need named people saying something in FACTS.
 - A section with no supporting facts gets one short plain sentence built only from FACTS (for
@@ -46,7 +48,9 @@ FLUFF = re.compile("|".join([
     r"significant gathering", r"roadmap", r"underscores?", r"commitment to",
     r"pav(?:e|es|ing) the way", r"(?:crucial|important|key|vital) steps?", r"focus (?:will|remains)",
     r"seamless", r"overall security", r"platform for discussing", r"testament to",
+    r"significant (?:step|milestone|move|moment)", r"\bmarks? a\b", r"in the coming (?:days|weeks|months)",
 ]), re.I)
+DATELINE = re.compile(r"^[A-Z][A-Z0-9 .,'/-]+:\s*$")
 
 MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august",
           "september", "october", "november", "december"]
@@ -114,7 +118,7 @@ def gather_sources(queries):
             if len(text) < 100:
                 continue
             sources.append({"title": result["title"], "url": result["url"], "text": text,
-                            "published": result.get("published", "")[:10]})
+                            "published": result.get("published", "")})
     return sources
 
 
@@ -188,6 +192,8 @@ def remove_unsupported_literals(markdown, support_text, today):
         low = sentence.lower()
         if FLUFF.search(low) or describes_future_as_past(sentence, today):
             return False
+        if re.search(r'["\u201c]\s*["\u201d]', sentence):
+            return False  # empty quote left behind by a bad generation
         for quote in re.findall(r'["\u201c]([^"\u201d]{4,})["\u201d]', low):
             if re.sub(r"\s+", " ", quote).strip(" .,") not in support:
                 return False
@@ -228,6 +234,38 @@ def drop_empty_sections(markdown):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
 
+def has_lede(markdown):
+    """True if a text paragraph follows the headline (and dateline) before the first '##' section."""
+    body = re.sub(r"^---\n.*?\n---\n", "", markdown, count=1, flags=re.S)
+    seen_h1 = False
+    for line in (l.strip() for l in body.split("\n")):
+        if not line:
+            continue
+        if line.startswith("# "):
+            seen_h1 = True
+            continue
+        if not seen_h1 or DATELINE.match(line):
+            continue
+        return not line.startswith("#")
+    return False
+
+
+def ensure_lede(markdown, item, facts_block, support_text, today, model):
+    """If cleaning removed the lede, write a short new one from the facts and insert it."""
+    if has_lede(markdown):
+        return markdown, False
+    system = "You write the opening sentence or two of a news report. Use ONLY the FACTS."
+    user = (f"Today's date: {today.isoformat()}\nLISTING BULLET:\n{item['text']}\n\nFACTS:\n{facts_block}\n\n"
+            "Write a lede of one or two sentences (who, what, where, when). Plain text only, no heading. "
+            "Match tense to the FACTS and never state something that is not in FACTS.")
+    lede = llm.chat(system, user, model=model, temperature=0.2).strip()
+    lede, _ = remove_unsupported_literals(lede, support_text, today)
+    lede = lede.strip()
+    if not lede or "\n## " not in markdown:
+        return markdown, False
+    return markdown.replace("\n## ", f"\n{lede}\n\n## ", 1), True
+
+
 def slugify(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:80]
 
@@ -252,13 +290,15 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
     queries = plan_queries(item["text"], model, today)
     print(f"  queries: {queries}")
     sources = gather_sources(queries)
+    sources.sort(key=lambda src: src.get("published", ""), reverse=True)
     print(f"  sources: {len(sources)}")
 
     fact_blocks = []
     for number, source in enumerate(sources, start=1):
         facts = extract_facts(item["text"], source, model)
         if facts:
-            when = f" (published {source['published']})" if source.get("published") else ""
+            stamp = source["published"][:16].replace("T", " ") + " UTC" if source.get("published") else ""
+            when = f" (published {stamp})" if stamp else ""
             fact_blocks.append(f"[S{number}] {source['title']}{when}\n{facts}")
     facts_block = "\n\n".join(fact_blocks)
     if not facts_block:
@@ -271,7 +311,18 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
         markdown, facts_block + "\n" + item["text"], today)
     removed += literal_removed
     markdown = drop_empty_sections(markdown)
+    markdown, lede_added = ensure_lede(markdown, item, facts_block,
+                                       facts_block + "\n" + item["text"], today, model)
+    warnings = []
+    if not has_lede(markdown):
+        warnings.append("no lede")
     print(f"  verifier removed {len(removed)} sentence(s)")
+    for sentence in removed:
+        print(f"    removed: {sentence[:140]}")
+    if lede_added:
+        print("  lede was missing, wrote a new one from the facts")
+    for warning in warnings:
+        print(f"  WARNING: {warning}")
 
     filename = output_filename(markdown, item["headline"], mode, today)
     (out_dir / filename).write_text(markdown, encoding="utf-8")
@@ -283,4 +334,4 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
         f"\n\nFACTS:\n{facts_block}\n\nREMOVED BY VERIFIER:\n" + "\n".join(removed),
         encoding="utf-8")
     return {"status": "done", "file": filename, "sources": len(sources),
-            "removed": len(removed), "words": len(markdown.split())}
+            "removed": len(removed), "words": len(markdown.split()), "warnings": warnings}
