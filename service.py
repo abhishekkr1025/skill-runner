@@ -361,7 +361,7 @@ def retry_item(job_id: str, n: int):
         if item["status"] in ("running", "queued"):
             raise HTTPException(status_code=409, detail="Item is already queued or running")
         item["status"] = "queued"
-        for key in ("error", "file", "started_at", "finished_at", "edited"):
+        for key in ("error", "file", "started_at", "finished_at", "edited", "imported_post_id"):
             item.pop(key, None)
         recompute_status(job)
         save_job(job)
