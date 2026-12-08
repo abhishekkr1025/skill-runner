@@ -218,11 +218,11 @@ def remove_unsupported_literals(markdown, support_text, today):
 
 
 def drop_empty_sections(markdown):
-    """Remove '## Heading' lines whose section has no text left after cleaning."""
+    """Remove section headings whose section has no text left after cleaning."""
     lines = markdown.split("\n")
     out = []
     for i, line in enumerate(lines):
-        if line.startswith("## "):
+        if HEADING.match(line):
             body = []
             for nxt in lines[i + 1:]:
                 if nxt.startswith("#"):
@@ -234,8 +234,41 @@ def drop_empty_sections(markdown):
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out))
 
 
+HEADING = re.compile(r"^#{2,6} ")
+
+
+def normalize_headings(markdown):
+    """Sections are always '##': the model sometimes mixes in '###' for some of them."""
+    return re.sub(r"^#{3,6} ", "## ", markdown, flags=re.M)
+
+
+def remove_duplicate_sentences(markdown):
+    """Keep only the first copy of any sentence that appears more than once."""
+    front = re.match(r"^---\n.*?\n---\n", markdown, re.S)
+    front = front.group(0) if front else ""
+    seen = set()
+    removed = []
+    out = []
+    for line in markdown[len(front):].split("\n"):
+        if not line.strip() or line.lstrip().startswith(("#", "<!--")):
+            out.append(line)
+            continue
+        prefix = re.match(r"^\s*(?:[-*]\s+)?", line).group(0)
+        kept = []
+        for sentence in re.split(r"(?<=[.!?])\s+", line[len(prefix):]):
+            key = re.sub(r"[^a-z0-9]+", " ", sentence.lower()).strip()
+            if len(key) > 40 and key in seen:
+                removed.append(sentence)
+                continue
+            seen.add(key)
+            kept.append(sentence)
+        if kept:
+            out.append(prefix + " ".join(kept))
+    return front + "\n".join(out), removed
+
+
 def has_lede(markdown):
-    """True if a text paragraph follows the headline (and dateline) before the first '##' section."""
+    """True if a text paragraph follows the headline (and dateline) before the first section."""
     body = re.sub(r"^---\n.*?\n---\n", "", markdown, count=1, flags=re.S)
     seen_h1 = False
     for line in (l.strip() for l in body.split("\n")):
@@ -261,9 +294,11 @@ def ensure_lede(markdown, item, facts_block, support_text, today, model):
     lede = llm.chat(system, user, model=model, temperature=0.2).strip()
     lede, _ = remove_unsupported_literals(lede, support_text, today)
     lede = lede.strip()
-    if not lede or "\n## " not in markdown:
+    section = re.search(r"\n#{2,6} ", markdown)
+    if not lede or not section:
         return markdown, False
-    return markdown.replace("\n## ", f"\n{lede}\n\n## ", 1), True
+    at = section.start() + 1
+    return markdown[:at] + lede + "\n\n" + markdown[at:], True
 
 
 def slugify(text):
@@ -305,11 +340,13 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
         return {"status": "failed", "error": "No usable sources found", "queries": queries}
 
     markdown = draft_article(skill_text, item, facts_block, mode, today, model)
-    markdown = strip_trailing_notes(markdown)
+    markdown = normalize_headings(strip_trailing_notes(markdown))
     markdown, removed = verify_article(markdown, facts_block, model)
     markdown, literal_removed = remove_unsupported_literals(
         markdown, facts_block + "\n" + item["text"], today)
     removed += literal_removed
+    markdown, duplicates = remove_duplicate_sentences(markdown)
+    removed += duplicates
     markdown = drop_empty_sections(markdown)
     markdown, lede_added = ensure_lede(markdown, item, facts_block,
                                        facts_block + "\n" + item["text"], today, model)
