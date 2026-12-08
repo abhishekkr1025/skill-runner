@@ -148,8 +148,31 @@ def draft_article(skill_text, item, facts_block, mode, today, model):
     return markdown
 
 
-def verify_article(markdown, facts_block, model):
-    """Ask the model for unsupported sentences, then strip them out in code."""
+WEEKDAYS = {"monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
+
+
+def unsupported_terms(sentence, support_text):
+    """Numbers and capitalised names in a sentence that appear nowhere in the support text."""
+    support = support_text.lower()
+    missing = []
+    for number in re.findall(r"\d+(?:[.,]\d+)*", sentence):
+        number = number.rstrip(".,")
+        if len(number) >= 2 and number not in support:
+            missing.append(number)
+    words = re.findall(r"[A-Za-z][A-Za-z'\u2019-]*", sentence)
+    for index, word in enumerate(words):
+        word = re.sub(r"['\u2019]s$", "", word)
+        low = word.lower()
+        if index == 0 or len(word) < 3 or not word[0].isupper() or low in WEEKDAYS or low in MONTHS:
+            continue
+        if low not in support and low.rstrip("s") not in support:
+            missing.append(word)
+    return missing
+
+
+def verify_article(markdown, facts_block, model, extra_support=""):
+    """Model flags suspicious sentences; code deletes one only if it can point to a missing name,
+    number or quote. Flags it cannot confirm are kept and returned for human review."""
     system = "You are a strict fact-checker. Reply with JSON only."
     user = (f"FACTS:\n{facts_block}\n\nARTICLE:\n{markdown}\n\n"
             "List every sentence in the article that contains a name, number, date, place, quote "
@@ -159,17 +182,22 @@ def verify_article(markdown, facts_block, model):
     try:
         flagged = llm.chat_json(system, user, model=model).get("unsupported", [])
     except Exception:
-        return markdown, []
-    removed = []
+        return markdown, [], []
+    support = facts_block + "\n" + extra_support
+    removed, review = [], []
     for sentence in flagged:
         sentence = sentence.strip() if isinstance(sentence, str) else ""
-        if sentence and sentence in markdown:
+        if not sentence or sentence not in markdown:
+            continue
+        if unsupported_terms(sentence, support):
             markdown = markdown.replace(sentence, "")
             removed.append(sentence)
+        else:
+            review.append(sentence)
     markdown = re.sub(r"^\s*[-*]\s*$", "", markdown, flags=re.M)
     markdown = re.sub(r"^[ \t]+", "", markdown, flags=re.M)
     markdown = re.sub(r"\n{3,}", "\n\n", markdown)
-    return markdown, removed
+    return markdown, removed, review
 
 
 def strip_trailing_notes(markdown):
@@ -337,11 +365,15 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
             fact_blocks.append(f"[S{number}] {source['title']}{when}\n{facts}")
     facts_block = "\n\n".join(fact_blocks)
     if not facts_block:
-        return {"status": "failed", "error": "No usable sources found", "queries": queries}
+            return {"status": "done", "file": filename, "sources": len(sources),
+            "removed": len(removed), "check_by_hand": len(review),
+            "words": len(markdown.split()), "warnings": warnings,
+            "removed_sentences": removed, "review_sentences": review,
+            "queries": queries, "source_urls": [src["url"] for src in sources]}
 
     markdown = draft_article(skill_text, item, facts_block, mode, today, model)
     markdown = normalize_headings(strip_trailing_notes(markdown))
-    markdown, removed = verify_article(markdown, facts_block, model)
+    markdown, removed, review = verify_article(markdown, facts_block, model, item["text"])
     markdown, literal_removed = remove_unsupported_literals(
         markdown, facts_block + "\n" + item["text"], today)
     removed += literal_removed
@@ -356,6 +388,8 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
     print(f"  verifier removed {len(removed)} sentence(s)")
     for sentence in removed:
         print(f"    removed: {sentence[:140]}")
+    for sentence in review:
+        print(f"    kept, check by hand: {sentence[:140]}")
     if lede_added:
         print("  lede was missing, wrote a new one from the facts")
     for warning in warnings:
@@ -368,7 +402,9 @@ def run_item(item, skill_name, model, mode="national", out_dir=None, today=None)
     (debug / f"{filename}.facts.txt").write_text(
         f"QUERIES: {queries}\n\nSOURCES:\n" +
         "\n".join(f"- {s['url']}" for s in sources) +
-        f"\n\nFACTS:\n{facts_block}\n\nREMOVED BY VERIFIER:\n" + "\n".join(removed),
+        f"\n\nFACTS:\n{facts_block}\n\nREMOVED BY VERIFIER:\n" + "\n".join(removed) +
+        "\n\nFLAGGED BY MODEL BUT KEPT (check by hand):\n" + "\n".join(review),
         encoding="utf-8")
     return {"status": "done", "file": filename, "sources": len(sources),
-            "removed": len(removed), "words": len(markdown.split()), "warnings": warnings}
+            "removed": len(removed), "check_by_hand": len(review),
+            "words": len(markdown.split()), "warnings": warnings}
