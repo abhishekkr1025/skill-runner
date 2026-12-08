@@ -208,6 +208,9 @@ class JobRequest(BaseModel):
 class MarkdownBody(BaseModel):
     markdown: str
 
+class ImportedBody(BaseModel):
+    post_id: int | str
+
 
 def read_skill_meta(path):
     text = path.read_text(encoding="utf-8")
